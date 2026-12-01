@@ -659,6 +659,53 @@ export default function App() {
     setActiveView(view);
   };
 
+  const handleSkipToEnding = () => {
+    cancelActiveStream(false);
+    nearMissCountsRef.current = {};
+    setCommandCoach(null);
+    setShowStuckPopup(false);
+    setIncomingMessage(null);
+    setDebriefScenarioId(null);
+    setIsDemoActive(false);
+
+    const completedMap: Record<string, ScenarioProgress> = {};
+    for (const sc of SCENARIOS) {
+      let repairedMachine = JSON.parse(JSON.stringify(sc.initialMachine));
+      for (const rep of sc.repairs) {
+        if (rep.isCorrect) {
+          repairedMachine = applyMachineRepair(repairedMachine, rep.applyKey);
+        }
+      }
+
+      const solvedProgress: ScenarioProgress = {
+        scenarioId: sc.id,
+        status: 'solved',
+        machine: repairedMachine,
+        terminalLines: buildInitialLines(sc),
+        commandHistory: ['ipconfig /all', 'ping 192.168.10.1', 'netstat -ano', 'sc query', 'route print'],
+        validDiagnosticCommands: ['ipconfig /all', 'ping 192.168.10.1', 'netstat -ano', 'sc query', 'route print'],
+        invalidCommandCount: 0,
+        discoveredEvidenceIds: sc.evidence.map((e) => e.id),
+        revealedHintLevels: [],
+        hypothesisSolved: true,
+        wrongHypothesisIds: [],
+        completedRepairIds: [...sc.requiredRepairIds],
+        wrongRepairIds: [],
+        verifiedCheckIds: sc.verifications.map((v) => v.id),
+        notes: '',
+        score: null,
+      };
+      solvedProgress.score = calculateScenarioScore(sc, solvedProgress);
+      completedMap[sc.id] = solvedProgress;
+    }
+
+    setProgressMap(completedMap);
+    if (!playerName.trim()) {
+      setPlayerName('Instructor Preview');
+    }
+    setActiveView('results');
+  };
+
   const workflowStages = [
     { id: 'triage', label: '1. Triage', done: activeProgress.commandHistory.length > 0 },
     { id: 'evidence', label: '2. Evidence', done: activeProgress.discoveredEvidenceIds.length >= 2 },
@@ -1087,6 +1134,7 @@ export default function App() {
           onSetInstructorMode={setInstructorMode}
           onSelectScenario={handleSelectScenario}
           onStartDemo={handleStartDemo}
+          onSkipToEnding={handleSkipToEnding}
           onResetAll={handleResetAll}
         />
       )}

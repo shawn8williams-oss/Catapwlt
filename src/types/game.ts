@@ -254,5 +254,6 @@ export interface ScenarioProgress {
   score: ScoreBreakdown | null;
 }
 
-export type ActiveView = 'briefing' | 'workspace' | 'casefile' | 'scenarios' | 'results';
+export type DifficultyMode = 'learn' | 'standard';
+export type ActiveView = 'briefing' | 'bootcamp' | 'workspace' | 'casefile' | 'scenarios' | 'results';
 export type DeckTab = 'ticket' | 'evidence' | 'diagnose' | 'hints';
