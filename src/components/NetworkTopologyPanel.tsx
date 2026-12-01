@@ -7,6 +7,7 @@ interface NetworkTopologyPanelProps {
   scenario: ScenarioConfig;
   progress: ScenarioProgress;
   unlockedCaseNumbers: number[];
+  isStreaming?: boolean;
   onClose: () => void;
 }
 
@@ -24,6 +25,7 @@ export function NetworkTopologyPanel({
   scenario,
   progress,
   unlockedCaseNumbers,
+  isStreaming = false,
   onClose,
 }: NetworkTopologyPanelProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('target');
@@ -436,6 +438,11 @@ export function NetworkTopologyPanel({
                   strokeWidth="2"
                   strokeDasharray="6 4"
                 />
+                {c5ExfilActive && (
+                  <circle r="4" fill="#EF4444">
+                    <animateMotion dur="1.1s" repeatCount="indefinite" path="M360,104 L510,152" />
+                  </circle>
+                )}
                 <text
                   x="385"
                   y="142"
@@ -460,6 +467,11 @@ export function NetworkTopologyPanel({
                   strokeWidth="2"
                   strokeDasharray="6 4"
                 />
+                {c6RelayActive && (
+                  <circle r="4" fill="#EF4444">
+                    <animateMotion dur="1.3s" repeatCount="indefinite" path="M150,104 L494,168" />
+                  </circle>
+                )}
                 <text
                   x="240"
                   y="146"
@@ -474,17 +486,45 @@ export function NetworkTopologyPanel({
 
             {/* Rogue Node -> External Relay (Cases 5 & 6 once discovered) */}
             {rogueDiscovered && relayDiscovered && (
-              <line
-                x1="644"
-                y1="176"
-                x2="734"
-                y2="176"
-                stroke={
-                  m.firewallBlockedIps.includes('203.0.113.47') ? '#64748B' : '#EF4444'
-                }
-                strokeWidth="2"
-                strokeDasharray="6 4"
-              />
+              <>
+                <line
+                  x1="644"
+                  y1="176"
+                  x2="734"
+                  y2="176"
+                  stroke={
+                    m.firewallBlockedIps.includes('203.0.113.47') ? '#64748B' : '#EF4444'
+                  }
+                  strokeWidth="2"
+                  strokeDasharray="6 4"
+                />
+                {!m.firewallBlockedIps.includes('203.0.113.47') && (c5ExfilActive || c6RelayActive) && (
+                  <circle r="3.5" fill="#F87171">
+                    <animateMotion dur="1.4s" repeatCount="indefinite" path="M644,176 L734,176" />
+                  </circle>
+                )}
+              </>
+            )}
+
+            {/* Live Animated Probe Packet during active ping / tracert execution */}
+            {isStreaming && (
+              <g>
+                <circle r="4.5" fill="#F59E0B">
+                  <animateMotion
+                    dur="0.85s"
+                    repeatCount="indefinite"
+                    path={
+                      targetIsCoreServer
+                        ? 'M349,74 L569,74 L734,74'
+                        : isCase1 && !gwValid
+                        ? 'M204,176 L494,176'
+                        : isCase2 && subnetIsolated
+                        ? 'M204,176 L246,176'
+                        : 'M168,146 L335,104 L569,74'
+                    }
+                  />
+                </circle>
+              </g>
             )}
 
             {/* === CORE NODES (Top Row) === */}

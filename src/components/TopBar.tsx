@@ -19,6 +19,7 @@ export function TopBar({
 }: TopBarProps) {
   const navItems: { id: ActiveView; label: string }[] = [
     { id: 'briefing', label: 'Briefing' },
+    { id: 'bootcamp', label: 'Bootcamp' },
     { id: 'workspace', label: 'Workspace' },
     {
       id: 'casefile',

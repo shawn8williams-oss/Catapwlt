@@ -10,13 +10,25 @@ import {
   HelpCircle,
   Lightbulb,
   Terminal as TerminalIcon,
+  Volume2,
+  VolumeX,
+  BookOpen,
+  Shield,
 } from 'lucide-react';
 import { SCENARIOS } from './data/scenarios';
 import { DEMO_SCENARIO } from './data/demoScenario';
 import { ColleagueMessage, getUnlockedMessages } from './data/colleagueMessages';
+import { ChatBubble, SCENARIO_CHATS } from './data/customerChat';
+import {
+  CommandEvaluationFeedback,
+  countCorrectLearnCommands,
+  evaluateManualCommandForLearn,
+  getTerminalHighlightAnnotation,
+} from './data/learnCoach';
 import {
   ActiveView,
   DeckTab,
+  DifficultyMode,
   ScenarioConfig,
   ScenarioProgress,
   TerminalLine,
@@ -28,11 +40,19 @@ import {
 } from './engine/terminalEngine';
 import { detectNearMissCommand } from './engine/commandAssist';
 import { calculateScenarioScore } from './engine/scoring';
+import { playSoundFx } from './utils/soundFx';
 import { TopBar } from './components/TopBar';
 import { BriefingScreen } from './components/BriefingScreen';
 import { WindowsTerminal } from './components/WindowsTerminal';
 import { InvestigationDeck } from './components/InvestigationDeck';
 import { DemoCoachBanner } from './components/DemoCoachBanner';
+import { LearnCoachBanner } from './components/LearnCoachBanner';
+import { LiveServerTelemetry } from './components/LiveServerTelemetry';
+import { CommandBootcampView } from './components/CommandBootcampView';
+import {
+  TERMINAL_SYNC_CHANNEL,
+  TerminalSyncMessage,
+} from './components/PopoutTerminalView';
 import { NetworkTopologyPanel } from './components/NetworkTopologyPanel';
 import { CaseFileView } from './components/CaseFileView';
 import { DebriefModal } from './components/DebriefModal';
@@ -42,7 +62,64 @@ import { FinalScoreScreen } from './components/FinalScoreScreen';
 
 const STORAGE_KEY = 'faultline_progress_v1';
 const PLAYER_NAME_KEY = 'faultline_player_name_v1';
+const DIFFICULTY_KEY = 'faultline_difficulty_v1';
+const SOUND_KEY = 'faultline_sound_v1';
+const TELEMETRY_KEY = 'faultline_shift_telemetry_v1';
 const STUCK_IDLE_MS = 60_000;
+
+interface ShiftTelemetry {
+  startedAt: number | null;
+  completedAt: number | null;
+  usedLearn: boolean;
+  usedStandard: boolean;
+  commandHintsUsed: number;
+}
+
+const DEFAULT_TELEMETRY: ShiftTelemetry = {
+  startedAt: null,
+  completedAt: null,
+  usedLearn: false,
+  usedStandard: false,
+  commandHintsUsed: 0,
+};
+
+function loadShiftTelemetry(): ShiftTelemetry {
+  try {
+    const raw = localStorage.getItem(TELEMETRY_KEY);
+    if (!raw) return DEFAULT_TELEMETRY;
+    return { ...DEFAULT_TELEMETRY, ...(JSON.parse(raw) as Partial<ShiftTelemetry>) };
+  } catch {
+    return DEFAULT_TELEMETRY;
+  }
+}
+
+function formatNowShort(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function createInitialChatBubblesFor(scenarioId: string): ChatBubble[] {
+  const cfg = SCENARIO_CHATS[scenarioId];
+  if (!cfg) return [];
+  return [
+    {
+      id: `${scenarioId}-opening`,
+      sender: cfg.customerName,
+      role: cfg.customerRole,
+      isTechnician: false,
+      time: cfg.openingTime,
+      text: cfg.openingMessage,
+    },
+  ];
+}
+
+function createInitialChatMap(): Record<string, ChatBubble[]> {
+  const map: Record<string, ChatBubble[]> = {};
+  Object.keys(SCENARIO_CHATS).forEach((id) => {
+    map[id] = createInitialChatBubblesFor(id);
+  });
+  return map;
+}
 
 function buildInitialLines(scenario: ScenarioConfig): TerminalLine[] {
   const m = scenario.initialMachine;
@@ -107,6 +184,22 @@ export default function App() {
       return '';
     }
   });
+  const [difficultyMode, setDifficultyMode] = useState<DifficultyMode>(() => {
+    try {
+      const saved = localStorage.getItem(DIFFICULTY_KEY);
+      return saved === 'standard' ? 'standard' : 'learn';
+    } catch {
+      return 'learn';
+    }
+  });
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SOUND_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
   const [progressMap, setProgressMap] = useState<Record<string, ScenarioProgress>>(() =>
     loadSavedProgress()
   );
@@ -122,6 +215,24 @@ export default function App() {
   const [showNetworkMap, setShowNetworkMap] = useState(false);
   const [debriefScenarioId, setDebriefScenarioId] = useState<string | null>(null);
   const [instructorMode, setInstructorMode] = useState(false);
+
+  // Detached / Expanded Command Prompt state
+  const [isTerminalExpanded, setIsTerminalExpanded] = useState(false);
+  const [isTerminalPoppedOut, setIsTerminalPoppedOut] = useState(false);
+  const popoutWindowRef = useRef<Window | null>(null);
+  const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
+
+  // Live Customer Chat state per scenario
+  const [chatBubblesByScenario, setChatBubblesByScenario] = useState<Record<string, ChatBubble[]>>(
+    () => createInitialChatMap()
+  );
+  const [askedQuestionsByScenario, setAskedQuestionsByScenario] = useState<Record<string, string[]>>(
+    {}
+  );
+  const [isCustomerTyping, setIsCustomerTyping] = useState(false);
+  const typingTimerRef = useRef<number | null>(null);
+  const firedNudgeIdsRef = useRef<Set<string>>(new Set());
+  const firedRepairedChatIdsRef = useRef<Set<string>>(new Set());
 
   // Streaming state for realistic ping / tracert pacing
   const [isStreaming, setIsStreaming] = useState(false);
@@ -141,6 +252,14 @@ export default function App() {
   // "Stuck?" inactivity clue pop-up
   const [showStuckPopup, setShowStuckPopup] = useState(false);
 
+  // Learn Mode interactive Command Hints drawer & live command evaluation feedback
+  const [commandHintsOpen, setCommandHintsOpen] = useState(false);
+  const [lastLearnCommandFeedback, setLastLearnCommandFeedback] =
+    useState<CommandEvaluationFeedback | null>(null);
+
+  // Shift assessment telemetry (time taken, mode used, command hints checked)
+  const [shiftTelemetry, setShiftTelemetry] = useState<ShiftTelemetry>(() => loadShiftTelemetry());
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(progressMap));
@@ -156,6 +275,53 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [playerName]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DIFFICULTY_KEY, difficultyMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [difficultyMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SOUND_KEY, String(soundEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TELEMETRY_KEY, JSON.stringify(shiftTelemetry));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [shiftTelemetry]);
+
+  // Record shift start time & mode(s) used whenever working real cases
+  useEffect(() => {
+    if (activeView !== 'workspace' || isDemoActive) return;
+    setShiftTelemetry((prev) => {
+      const nextStarted = prev.startedAt ?? Date.now();
+      const nextLearn = prev.usedLearn || difficultyMode === 'learn';
+      const nextStandard = prev.usedStandard || difficultyMode === 'standard';
+      if (
+        prev.startedAt === nextStarted &&
+        prev.usedLearn === nextLearn &&
+        prev.usedStandard === nextStandard
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        startedAt: nextStarted,
+        usedLearn: nextLearn,
+        usedStandard: nextStandard,
+      };
+    });
+  }, [activeView, isDemoActive, difficultyMode]);
 
   const cancelActiveStream = (appendCancelLine = false) => {
     if (streamTimersRef.current.length > 0) {
@@ -176,6 +342,9 @@ export default function App() {
   useEffect(() => {
     return () => {
       streamTimersRef.current.forEach((id) => window.clearTimeout(id));
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+      }
     };
   }, []);
 
@@ -201,6 +370,7 @@ export default function App() {
     activeProgress.completedRepairIds.includes(id)
   );
   const allVerified = activeProgress.verifiedCheckIds.length >= activeScenario.verifications.length;
+  const learnCorrectCommandCount = countCorrectLearnCommands(activeScenario.id, activeProgress);
 
   const activeMessages = getUnlockedMessages(
     activeScenario.id,
@@ -216,10 +386,94 @@ export default function App() {
         seenMessageIdsRef.current.add(msg.id);
         if (msg.trigger !== 'start' && activeView === 'workspace') {
           setIncomingMessage(msg);
+          playSoundFx('message', soundEnabled);
         }
       }
     }
-  }, [activeMessages, activeView]);
+  }, [activeMessages, activeView, soundEnabled]);
+
+  // Persistent impatient customer follow-up nudges while case is unresolved
+  useEffect(() => {
+    if (activeView !== 'workspace' || activeProgress.status === 'solved' || allRepairsDone) {
+      return;
+    }
+    const cfg = SCENARIO_CHATS[activeScenario.id];
+    if (!cfg || cfg.impatientNudges.length === 0) return;
+
+    const timers: number[] = [];
+    cfg.impatientNudges.forEach((nudge) => {
+      if (firedNudgeIdsRef.current.has(nudge.id)) return;
+      const t = window.setTimeout(() => {
+        if (firedNudgeIdsRef.current.has(nudge.id)) return;
+        firedNudgeIdsRef.current.add(nudge.id);
+        const now = formatNowShort();
+        setChatBubblesByScenario((prev) => ({
+          ...prev,
+          [activeScenario.id]: [
+            ...(prev[activeScenario.id] || createInitialChatBubblesFor(activeScenario.id)),
+            {
+              id: nudge.id,
+              sender: cfg.customerName,
+              role: cfg.customerRole,
+              isTechnician: false,
+              time: now,
+              text: nudge.text,
+            },
+          ],
+        }));
+        playSoundFx('message', soundEnabled);
+        setIncomingMessage({
+          id: nudge.id,
+          scenarioId: activeScenario.id,
+          sender: cfg.customerName,
+          role: cfg.customerRole,
+          time: now,
+          text: nudge.text,
+          trigger: `evidence:${nudge.id}`,
+        });
+      }, nudge.afterSeconds * 1000);
+      timers.push(t);
+    });
+
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [activeView, activeScenario.id, activeProgress.status, allRepairsDone, soundEnabled]);
+
+  // Append customer's relieved confirmation reply when repairs finish
+  useEffect(() => {
+    if (!allRepairsDone || activeView !== 'workspace') return;
+    const cfg = SCENARIO_CHATS[activeScenario.id];
+    if (!cfg || firedRepairedChatIdsRef.current.has(activeScenario.id)) return;
+
+    firedRepairedChatIdsRef.current.add(activeScenario.id);
+    const now = formatNowShort();
+    setChatBubblesByScenario((prev) => ({
+      ...prev,
+      [activeScenario.id]: [
+        ...(prev[activeScenario.id] || createInitialChatBubblesFor(activeScenario.id)),
+        {
+          id: `${activeScenario.id}-repaired-reply`,
+          sender: cfg.customerName,
+          role: cfg.customerRole,
+          isTechnician: false,
+          time: now,
+          text: cfg.repairedReply,
+        },
+      ],
+    }));
+    playSoundFx('message', soundEnabled);
+  }, [allRepairsDone, activeView, activeScenario.id, soundEnabled]);
+
+  // Escape key closes fullscreen expanded terminal overlay
+  useEffect(() => {
+    if (!isTerminalExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsTerminalExpanded(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isTerminalExpanded]);
 
   const nextUnrevealedHint = activeScenario.hints.find(
     (h) => !activeProgress.revealedHintLevels.includes(h.level)
@@ -344,6 +598,7 @@ export default function App() {
     );
 
     if (res.commandCategory === 'invalid') {
+      playSoundFx('error', soundEnabled);
       const suggestion = detectNearMissCommand(trimmed);
       if (suggestion) {
         const nextCount = (nearMissCountsRef.current[suggestion.key] || 0) + 1;
@@ -400,6 +655,24 @@ export default function App() {
       const verObj = scenario.verifications.find((v) => v.id === verId);
       if (verObj) {
         extraNotices.push(makeLine('success', `[Verification Confirmed] ${verObj.label}`));
+      }
+    }
+
+    if (newlyRepaired.length > 0 || newlyVerified.length > 0) {
+      playSoundFx('success', soundEnabled);
+    } else if (newlyAddedEvidence.length > 0) {
+      playSoundFx('evidence', soundEnabled);
+    }
+
+    if (difficultyMode === 'learn' && !isDemoTarget) {
+      const evalFeedback = evaluateManualCommandForLearn(
+        scenario.id,
+        rawCommand,
+        res.commandCategory,
+        newlyAddedEvidence.length > 0
+      );
+      if (evalFeedback) {
+        setLastLearnCommandFeedback(evalFeedback);
       }
     }
 
@@ -504,9 +777,176 @@ export default function App() {
     }));
   };
 
+  const handleAskQuestion = (questionId: string) => {
+    const scenarioId = activeScenario.id;
+    const cfg = SCENARIO_CHATS[scenarioId];
+    if (!cfg) return;
+    const q = cfg.questions.find((item) => item.id === questionId);
+    if (!q) return;
+
+    const alreadyAsked = askedQuestionsByScenario[scenarioId] || [];
+    if (alreadyAsked.includes(questionId)) return;
+
+    const techName = playerName.trim() || 'You (IT Support)';
+    const now = formatNowShort();
+
+    setAskedQuestionsByScenario((prev) => ({
+      ...prev,
+      [scenarioId]: [...(prev[scenarioId] || []), questionId],
+    }));
+
+    setChatBubblesByScenario((prev) => ({
+      ...prev,
+      [scenarioId]: [
+        ...(prev[scenarioId] || createInitialChatBubblesFor(scenarioId)),
+        {
+          id: `${questionId}-tech`,
+          sender: techName,
+          role: 'IT Support',
+          isTechnician: true,
+          time: now,
+          text: q.label,
+        },
+      ],
+    }));
+
+    setIsCustomerTyping(true);
+    if (typingTimerRef.current) {
+      window.clearTimeout(typingTimerRef.current);
+    }
+
+    typingTimerRef.current = window.setTimeout(() => {
+      setIsCustomerTyping(false);
+      setChatBubblesByScenario((prev) => ({
+        ...prev,
+        [scenarioId]: [
+          ...(prev[scenarioId] || createInitialChatBubblesFor(scenarioId)),
+          {
+            id: `${questionId}-reply`,
+            sender: cfg.customerName,
+            role: cfg.customerRole,
+            isTechnician: false,
+            time: formatNowShort(),
+            text: q.reply,
+          },
+        ],
+      }));
+      playSoundFx('message', soundEnabled);
+    }, q.delayMs ?? 650);
+  };
+
+  const handlePopOutTerminal = () => {
+    try {
+      const url = `${window.location.origin}${window.location.pathname}?popout=terminal`;
+      const win = window.open(
+        url,
+        'faultline_terminal_window',
+        'width=920,height=640,menubar=no,toolbar=no,location=no,status=no'
+      );
+      if (win && !win.closed) {
+        popoutWindowRef.current = win;
+        setIsTerminalPoppedOut(true);
+        win.focus();
+      } else {
+        // Popup blocked (e.g. sandboxed iframe) — fall back smoothly to full-window expanded terminal
+        setIsTerminalExpanded(true);
+      }
+    } catch {
+      setIsTerminalExpanded(true);
+    }
+  };
+
+  const handleRecallPopout = () => {
+    broadcastChannelRef.current?.postMessage({ type: 'RECALL_CLOSE' } satisfies TerminalSyncMessage);
+    try {
+      if (popoutWindowRef.current && !popoutWindowRef.current.closed) {
+        popoutWindowRef.current.close();
+      }
+    } catch {
+      // ignore cross-window close errors
+    }
+    popoutWindowRef.current = null;
+    setIsTerminalPoppedOut(false);
+  };
+
+  // Refs keeping BroadcastChannel callbacks fresh without re-binding channel
+  const latestPopoutHandlersRef = useRef({
+    runCommand: handleRunCommand,
+    cancelStream: () => cancelActiveStream(true),
+    clearTerminal: handleClearTerminal,
+    getStateSync: (): TerminalSyncMessage => ({
+      type: 'STATE_SYNC',
+      machine: activeProgress.machine,
+      lines: activeProgress.terminalLines,
+      commandHistory: activeProgress.commandHistory,
+      isStreaming,
+      scenarioCode: activeScenario.code,
+      scenarioTitle: activeScenario.title,
+    }),
+  });
+  latestPopoutHandlersRef.current = {
+    runCommand: handleRunCommand,
+    cancelStream: () => cancelActiveStream(true),
+    clearTerminal: handleClearTerminal,
+    getStateSync: () => ({
+      type: 'STATE_SYNC',
+      machine: activeProgress.machine,
+      lines: activeProgress.terminalLines,
+      commandHistory: activeProgress.commandHistory,
+      isStreaming,
+      scenarioCode: activeScenario.code,
+      scenarioTitle: activeScenario.title,
+    }),
+  };
+
+  // BroadcastChannel listener for Pop-Out Terminal Window
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(TERMINAL_SYNC_CHANNEL);
+    broadcastChannelRef.current = ch;
+
+    ch.onmessage = (event: MessageEvent<TerminalSyncMessage>) => {
+      const msg = event.data;
+      if (!msg) return;
+      if (msg.type === 'POPOUT_READY') {
+        setIsTerminalPoppedOut(true);
+        ch.postMessage(latestPopoutHandlersRef.current.getStateSync());
+      } else if (msg.type === 'POPOUT_CLOSED') {
+        setIsTerminalPoppedOut(false);
+        popoutWindowRef.current = null;
+      } else if (msg.type === 'RUN_COMMAND') {
+        latestPopoutHandlersRef.current.runCommand(msg.command);
+      } else if (msg.type === 'CANCEL_STREAM') {
+        latestPopoutHandlersRef.current.cancelStream();
+      } else if (msg.type === 'CLEAR_TERMINAL') {
+        latestPopoutHandlersRef.current.clearTerminal();
+      }
+    };
+
+    return () => {
+      ch.close();
+      broadcastChannelRef.current = null;
+    };
+  }, []);
+
+  // Push live terminal state updates to the detached window whenever state changes
+  useEffect(() => {
+    if (!isTerminalPoppedOut || !broadcastChannelRef.current) return;
+    broadcastChannelRef.current.postMessage(latestPopoutHandlersRef.current.getStateSync());
+  }, [
+    isTerminalPoppedOut,
+    activeProgress.machine,
+    activeProgress.terminalLines,
+    activeProgress.commandHistory,
+    isStreaming,
+    activeScenario.code,
+    activeScenario.title,
+  ]);
+
   const handleSelectHypothesis = (hypothesisId: string) => {
     const hyp = activeScenario.hypotheses.find((h) => h.id === hypothesisId);
     if (!hyp) return;
+    playSoundFx(hyp.isCorrect ? 'success' : 'error', soundEnabled);
 
     updateActiveProgress((curr) => {
       if (curr.hypothesisSolved) return curr;
@@ -523,6 +963,7 @@ export default function App() {
   const handleApplyRepair = (repairId: string) => {
     const rep = activeScenario.repairs.find((r) => r.id === repairId);
     if (!rep) return;
+    playSoundFx(rep.isCorrect ? 'success' : 'error', soundEnabled);
 
     updateActiveProgress((curr) => {
       if (!rep.isCorrect) {
@@ -598,6 +1039,11 @@ export default function App() {
         };
       }
 
+      const allNowSolved = SCENARIOS.every((s) => nextMap[s.id]?.status === 'solved');
+      if (allNowSolved) {
+        setShiftTelemetry((t) => ({ ...t, completedAt: t.completedAt ?? Date.now() }));
+      }
+
       return nextMap;
     });
     setDebriefScenarioId(scenario.id);
@@ -609,6 +1055,19 @@ export default function App() {
     setCommandCoach(null);
     setShowStuckPopup(false);
     setIncomingMessage(null);
+    setIsCustomerTyping(false);
+    firedRepairedChatIdsRef.current.delete(activeScenario.id);
+    const cfg = SCENARIO_CHATS[activeScenario.id];
+    if (cfg) {
+      cfg.impatientNudges.forEach((n) => firedNudgeIdsRef.current.delete(n.id));
+    }
+    setAskedQuestionsByScenario((prev) => ({ ...prev, [activeScenario.id]: [] }));
+    setChatBubblesByScenario((prev) => ({
+      ...prev,
+      [activeScenario.id]: createInitialChatBubblesFor(activeScenario.id),
+    }));
+    setCommandHintsOpen(false);
+    setLastLearnCommandFeedback(null);
     if (isDemoActive) {
       setDemoProgress(createInitialProgress(DEMO_SCENARIO, true));
     } else {
@@ -623,10 +1082,17 @@ export default function App() {
   const handleResetAll = () => {
     cancelActiveStream(false);
     seenMessageIdsRef.current.clear();
+    firedNudgeIdsRef.current.clear();
+    firedRepairedChatIdsRef.current.clear();
     nearMissCountsRef.current = {};
     setCommandCoach(null);
     setShowStuckPopup(false);
     setIncomingMessage(null);
+    setIsCustomerTyping(false);
+    setCommandHintsOpen(false);
+    setLastLearnCommandFeedback(null);
+    setAskedQuestionsByScenario({});
+    setChatBubblesByScenario(createInitialChatMap());
     const fresh = createInitialProgressMap();
     setProgressMap(fresh);
     setDemoProgress(createInitialProgress(DEMO_SCENARIO, true));
@@ -636,8 +1102,10 @@ export default function App() {
     setDebriefScenarioId(null);
     setPlayerName('');
     setActiveView('briefing');
+    setShiftTelemetry(DEFAULT_TELEMETRY);
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(PLAYER_NAME_KEY);
+    localStorage.removeItem(TELEMETRY_KEY);
   };
 
   const handleSelectScenario = (scenarioId: string) => {
@@ -646,6 +1114,8 @@ export default function App() {
     setCommandCoach(null);
     setShowStuckPopup(false);
     setIncomingMessage(null);
+    setCommandHintsOpen(false);
+    setLastLearnCommandFeedback(null);
     setIsDemoActive(false);
     setActiveScenarioId(scenarioId);
     setActiveDeckTab('ticket');
@@ -754,6 +1224,8 @@ export default function App() {
         <BriefingScreen
           playerName={playerName}
           onPlayerNameChange={setPlayerName}
+          difficultyMode={difficultyMode}
+          onDifficultyModeChange={setDifficultyMode}
           hasStarted={hasStarted}
           solvedCount={solvedScenarios.length}
           totalCases={SCENARIOS.length}
@@ -763,9 +1235,21 @@ export default function App() {
             setActiveView('workspace');
           }}
           onStartDemo={handleStartDemo}
+          onOpenBootcamp={() => setActiveView('bootcamp')}
           onOpenScenarios={() => setActiveView('scenarios')}
           onOpenCaseFile={() => setActiveView('casefile')}
           onOpenFinalScore={() => setActiveView('results')}
+        />
+      )}
+
+      {activeView === 'bootcamp' && (
+        <CommandBootcampView
+          soundEnabled={soundEnabled}
+          onBackToBriefing={() => setActiveView('briefing')}
+          onStartShift={() => {
+            setIsDemoActive(false);
+            setActiveView('workspace');
+          }}
         />
       )}
 
@@ -779,6 +1263,39 @@ export default function App() {
               onRunSuggestedCommand={handleRunCommand}
               onSwitchTab={setActiveDeckTab}
               onExitDemo={handleExitDemoToCase1}
+            />
+          )}
+
+          {/* Learn as you play Coach Banner (Main Cases when Learn mode active) */}
+          {!isDemoActive && difficultyMode === 'learn' && (
+            <LearnCoachBanner
+              scenario={activeScenario}
+              progress={activeProgress}
+              activeTab={activeDeckTab}
+              askedQuestionIds={askedQuestionsByScenario[activeScenario.id] || []}
+              correctCommandCount={learnCorrectCommandCount}
+              lastCommandFeedback={lastLearnCommandFeedback}
+              commandHintsOpen={commandHintsOpen}
+              onToggleCommandHints={setCommandHintsOpen}
+              onHintPicked={() =>
+                setShiftTelemetry((prev) => ({
+                  ...prev,
+                  commandHintsUsed: prev.commandHintsUsed + 1,
+                }))
+              }
+              onDismissFeedback={() => setLastLearnCommandFeedback(null)}
+              onRunSuggestedCommand={handleRunCommand}
+              onSwitchTab={setActiveDeckTab}
+              onSwitchToStandard={() => setDifficultyMode('standard')}
+            />
+          )}
+
+          {/* Live Server Telemetry (Case 5 Bandwidth Sparkline & Cases 5–6 Upload Countdown) */}
+          {!isDemoActive && (
+            <LiveServerTelemetry
+              scenario={activeScenario}
+              progress={activeProgress}
+              allRepairsDone={allRepairsDone}
             />
           )}
 
@@ -865,6 +1382,47 @@ export default function App() {
               </ol>
 
               <div className="flex flex-wrap items-center gap-2">
+                {!isDemoActive && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDifficultyMode((m) => (m === 'learn' ? 'standard' : 'learn'))
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      difficultyMode === 'learn'
+                        ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                        : 'border-[#253146] bg-[#111722] text-[#CBD5E1] hover:border-sky-500/40'
+                    }`}
+                    title="Toggle between Learn as you play and Standard mode"
+                  >
+                    {difficultyMode === 'learn' ? (
+                      <>
+                        <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Learn Mode</span>
+                      </>
+                    ) : (
+                      <>
+                        <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Standard</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setSoundEnabled((v) => !v)}
+                  aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+                  title={soundEnabled ? 'Sound effects on (click to mute)' : 'Sound muted (click to enable)'}
+                  className="inline-flex items-center gap-1 rounded border border-[#253146] bg-[#111722] px-2 py-1.5 text-xs text-[#94A3B8] transition-colors hover:text-[#E2E8F0] whitespace-nowrap cursor-pointer"
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setShowNetworkMap((v) => !v)}
@@ -933,12 +1491,13 @@ export default function App() {
               scenario={activeScenario}
               progress={activeProgress}
               unlockedCaseNumbers={unlockedCaseNumbers}
+              isStreaming={isStreaming}
               onClose={() => setShowNetworkMap(false)}
             />
           )}
 
           {/* Two-Zone Sandbox Split: Simulated Terminal (Left ~58%) + Investigation Deck (Right ~42%) */}
-          <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-12 lg:min-h-[calc(100vh-165px)]">
+          <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-12 lg:min-h-[calc(100vh-170px)]">
             <div className="lg:col-span-7 flex flex-col">
               <WindowsTerminal
                 key={activeScenario.id}
@@ -946,9 +1505,18 @@ export default function App() {
                 lines={activeProgress.terminalLines}
                 commandHistory={activeProgress.commandHistory}
                 isStreaming={isStreaming}
+                isPoppedOut={isTerminalPoppedOut}
+                highlightLine={
+                  difficultyMode === 'learn' && !isDemoActive
+                    ? (lineText) => getTerminalHighlightAnnotation(activeScenario.id, lineText)
+                    : undefined
+                }
                 onRunCommand={handleRunCommand}
                 onCancelStream={() => cancelActiveStream(true)}
                 onClearTerminal={handleClearTerminal}
+                onToggleExpand={() => setIsTerminalExpanded(true)}
+                onPopOut={handlePopOutTerminal}
+                onRecallPopout={handleRecallPopout}
               />
             </div>
 
@@ -958,6 +1526,17 @@ export default function App() {
                 scenario={activeScenario}
                 progress={activeProgress}
                 messages={activeMessages}
+                chatConfig={SCENARIO_CHATS[activeScenario.id]}
+                chatBubbles={
+                  chatBubblesByScenario[activeScenario.id] ||
+                  createInitialChatBubblesFor(activeScenario.id)
+                }
+                askedQuestionIds={askedQuestionsByScenario[activeScenario.id] || []}
+                isCustomerTyping={isCustomerTyping}
+                onAskQuestion={handleAskQuestion}
+                isLearnMode={difficultyMode === 'learn' && !isDemoActive}
+                correctCommandCount={learnCorrectCommandCount}
+                onOpenCommandHints={() => setCommandHintsOpen(true)}
                 activeTab={activeDeckTab}
                 onTabChange={setActiveDeckTab}
                 onSelectHypothesis={handleSelectHypothesis}
@@ -969,6 +1548,35 @@ export default function App() {
               />
             </div>
           </div>
+
+          {/* Fullscreen Expanded Command Prompt Overlay (Fallback + Focus Mode) */}
+          {isTerminalExpanded && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Expanded Command Prompt"
+              className="fixed inset-0 z-50 flex flex-col bg-[#06090F]/95 p-4 sm:p-6"
+            >
+              <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col">
+                <WindowsTerminal
+                  machine={activeProgress.machine}
+                  lines={activeProgress.terminalLines}
+                  commandHistory={activeProgress.commandHistory}
+                  isStreaming={isStreaming}
+                  isExpanded
+                  highlightLine={
+                    difficultyMode === 'learn' && !isDemoActive
+                      ? (lineText) => getTerminalHighlightAnnotation(activeScenario.id, lineText)
+                      : undefined
+                  }
+                  onRunCommand={handleRunCommand}
+                  onCancelStream={() => cancelActiveStream(true)}
+                  onClearTerminal={handleClearTerminal}
+                  onToggleExpand={() => setIsTerminalExpanded(false)}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Non-blocking Workspace Assistant Pop-Ups (Command Coach & Stuck? Clue) */}
           {(commandCoach || showStuckPopup) && (
@@ -1144,6 +1752,28 @@ export default function App() {
           playerName={playerName}
           scenarios={SCENARIOS}
           progressMap={progressMap}
+          shiftModeLabel={
+            shiftTelemetry.usedLearn && shiftTelemetry.usedStandard
+              ? 'Mixed (Learn + Standard)'
+              : shiftTelemetry.usedStandard && !shiftTelemetry.usedLearn
+              ? 'Standard'
+              : shiftTelemetry.usedLearn
+              ? 'Learn as you play'
+              : difficultyMode === 'learn'
+              ? 'Learn as you play'
+              : 'Standard'
+          }
+          elapsedMinutes={
+            shiftTelemetry.startedAt
+              ? Math.max(
+                  0,
+                  Math.round(
+                    ((shiftTelemetry.completedAt ?? Date.now()) - shiftTelemetry.startedAt) / 60_000
+                  )
+                )
+              : null
+          }
+          commandHintsUsed={shiftTelemetry.commandHintsUsed}
           onOpenCaseFile={() => setActiveView('casefile')}
           onReturnToStart={() => setActiveView('briefing')}
           onResetAll={handleResetAll}

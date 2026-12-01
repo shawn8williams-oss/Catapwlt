@@ -1,15 +1,19 @@
 import React, { useRef, useState } from 'react';
-import { ArrowRight, FolderOpen, Terminal, Play, Award } from 'lucide-react';
+import { ArrowRight, FolderOpen, Terminal, Play, Award, GraduationCap, BookOpen, Shield } from 'lucide-react';
+import { DifficultyMode } from '../types/game';
 
 interface BriefingScreenProps {
   playerName: string;
   onPlayerNameChange: (name: string) => void;
+  difficultyMode: DifficultyMode;
+  onDifficultyModeChange: (mode: DifficultyMode) => void;
   hasStarted: boolean;
   solvedCount: number;
   totalCases: number;
   totalScore: number;
   onStartWorkspace: () => void;
   onStartDemo: () => void;
+  onOpenBootcamp: () => void;
   onOpenScenarios: () => void;
   onOpenCaseFile: () => void;
   onOpenFinalScore: () => void;
@@ -20,12 +24,15 @@ const BRIEFING_IMAGE_SRC = '/src/assets/images/ops_room_briefing_1795593173019.j
 export function BriefingScreen({
   playerName,
   onPlayerNameChange,
+  difficultyMode,
+  onDifficultyModeChange,
   hasStarted,
   solvedCount,
   totalCases,
   totalScore,
   onStartWorkspace,
   onStartDemo,
+  onOpenBootcamp,
   onOpenScenarios,
   onOpenCaseFile,
   onOpenFinalScore,
@@ -63,21 +70,15 @@ export function BriefingScreen({
             <h1 className="mt-3 max-w-xl font-display text-3xl font-bold leading-tight tracking-tight text-[#F8FAFC] [text-wrap:balance] sm:text-5xl">
               Six routine Monday tickets. One hidden fault line.
             </h1>
-            <p className="mt-5 max-w-[62ch] text-[15px] leading-relaxed text-[#A8B6CB]">
+            <p className="mt-4 max-w-[62ch] text-[15px] leading-relaxed text-[#A8B6CB]">
               You are the junior systems technician starting your shift at Meridian Freight &amp; Logistics.
-              Within minutes of logging in, the helpdesk queue fills with seemingly ordinary faults:
-              a workstation with no internet, a dispatch terminal cut off from company servers, broken DNS
-              in Finance, a locked payroll folder, and abnormal server traffic.
-            </p>
-            <p className="mt-3 max-w-[62ch] text-[15px] leading-relaxed text-[#A8B6CB]">
-              Use authentic Windows diagnostic commands inside each machine&apos;s simulated terminal to
-              gather evidence, test your hypothesis, apply the right repair, and verify recovery. Every
-              resolved case adds verified evidence to your persistent Case File and contributes to your final score.
+              Chat with users to uncover symptoms, run real Windows diagnostic commands inside each machine&apos;s
+              simulated terminal, prove your hypothesis from evidence, and verify every fix.
             </p>
           </div>
 
-          {/* Technician Sign-In Form */}
-          <form onSubmit={handleFormSubmit} className="mt-7 space-y-4">
+          {/* Technician Sign-In & Mode Selector Form */}
+          <form onSubmit={handleFormSubmit} className="mt-6 space-y-4">
             <div className="max-w-md">
               <label
                 htmlFor="technician-name-input"
@@ -105,7 +106,65 @@ export function BriefingScreen({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3.5">
+            {/* Two-Option Shift Difficulty Selector */}
+            <div className="max-w-xl">
+              <p className="text-xs font-semibold tracking-wide text-[#CBD5E1]">
+                Shift Mode
+              </p>
+              <div className="mt-1.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Shift difficulty mode">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={difficultyMode === 'learn'}
+                  onClick={() => onDifficultyModeChange('learn')}
+                  className={`rounded-md border p-3 text-left transition-colors cursor-pointer ${
+                    difficultyMode === 'learn'
+                      ? 'border-sky-400/70 bg-sky-500/10'
+                      : 'border-[#253146] bg-[#0D131D] hover:border-[#364763]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#F8FAFC]">
+                      <BookOpen className="h-3.5 w-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                      <span>Learn as you play</span>
+                    </span>
+                    {difficultyMode === 'learn' && (
+                      <span className="font-mono text-[10px] font-semibold text-sky-300">Selected</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[#94A3B8]">
+                    Live step-by-step coach explains what to check next and why as you work each ticket.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={difficultyMode === 'standard'}
+                  onClick={() => onDifficultyModeChange('standard')}
+                  className={`rounded-md border p-3 text-left transition-colors cursor-pointer ${
+                    difficultyMode === 'standard'
+                      ? 'border-amber-400/70 bg-amber-500/10'
+                      : 'border-[#253146] bg-[#0D131D] hover:border-[#364763]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#F8FAFC]">
+                      <Shield className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                      <span>Standard</span>
+                    </span>
+                    {difficultyMode === 'standard' && (
+                      <span className="font-mono text-[10px] font-semibold text-amber-300">Selected</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[#94A3B8]">
+                    Independent Level 3 triage using customer chat, real commands, and optional hints.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="submit"
                 className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-5 py-2.5 text-sm font-semibold text-[#0B0F17] transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0 cursor-pointer"
@@ -113,6 +172,15 @@ export function BriefingScreen({
                 <Terminal className="h-4 w-4" aria-hidden="true" />
                 <span>{hasStarted ? 'Resume Investigation' : 'Start Monday Shift'}</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenBootcamp}
+                className="inline-flex items-center gap-2 rounded-md border border-sky-500/45 bg-sky-500/10 px-4 py-2.5 text-sm font-medium text-sky-300 transition-colors hover:bg-sky-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <GraduationCap className="h-4 w-4" aria-hidden="true" />
+                <span>Command Bootcamp</span>
               </button>
 
               <button

@@ -1,10 +1,22 @@
-import { Printer, FolderOpen, RotateCcw, Award, ArrowLeft } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Printer,
+  FolderOpen,
+  RotateCcw,
+  Award,
+  ArrowLeft,
+  Copy,
+  Check,
+} from 'lucide-react';
 import { ScenarioConfig, ScenarioProgress } from '../types/game';
 
 interface FinalScoreScreenProps {
   playerName: string;
   scenarios: ScenarioConfig[];
   progressMap: Record<string, ScenarioProgress>;
+  shiftModeLabel: string;
+  elapsedMinutes: number | null;
+  commandHintsUsed: number;
   onOpenCaseFile: () => void;
   onReturnToStart: () => void;
   onResetAll: () => void;
@@ -14,10 +26,15 @@ export function FinalScoreScreen({
   playerName,
   scenarios,
   progressMap,
+  shiftModeLabel,
+  elapsedMinutes,
+  commandHintsUsed,
   onOpenCaseFile,
   onReturnToStart,
   onResetAll,
 }: FinalScoreScreenProps) {
+  const [copied, setCopied] = useState(false);
+
   const maxTotal = scenarios.length * 1000;
   const totalScore = scenarios.reduce(
     (sum, sc) => sum + (progressMap[sc.id]?.score?.totalScore || 0),
@@ -62,6 +79,51 @@ export function FinalScoreScreen({
     year: 'numeric',
   });
 
+  const durationText =
+    elapsedMinutes !== null
+      ? elapsedMinutes < 1
+        ? '< 1 min'
+        : `${elapsedMinutes} min${elapsedMinutes === 1 ? '' : 's'}`
+      : 'Not timed';
+
+  const handleCopySummary = async () => {
+    const caseLines = scenarios.map((sc) => {
+      const s = progressMap[sc.id]?.score;
+      return `  - Case ${sc.number} (${sc.code}): ${
+        s ? `${s.totalScore}/1000 (${s.grade})` : 'Incomplete'
+      }`;
+    });
+
+    const summaryText = [
+      'FAULT//LINE — Level 3 IT Fault Diagnosis Result',
+      `Student: ${playerName || 'Unnamed Technician'}`,
+      `Date: ${completedDate}`,
+      `Shift Mode: ${shiftModeLabel}`,
+      `Time Taken: ${durationText}`,
+      `Final Score: ${totalScore} / ${maxTotal} (${percentage}% — ${overallGrade})`,
+      `Evidence Logged: ${totalEvidenceFound}/${totalEvidencePossible} · Full Verifications: ${fullVerificationsCount}/${scenarios.length}`,
+      `Tiered Hints Used: ${totalHintsUsed}/${scenarios.length * 3} · Command Hints Checked: ${commandHintsUsed}`,
+      'Case Breakdown:',
+      ...caseLines,
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2500);
+    } catch {
+      // Fallback textarea copy if Clipboard API is unavailable
+      const ta = document.createElement('textarea');
+      ta.value = summaryText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2500);
+    }
+  };
+
   return (
     <main className="mx-auto max-w-[1160px] px-4 py-8 sm:px-6">
       {/* Top Action Row (hidden when printing) */}
@@ -87,11 +149,29 @@ export function FinalScoreScreen({
 
           <button
             type="button"
+            onClick={handleCopySummary}
+            className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/45 bg-sky-500/10 px-3.5 py-2 text-xs font-medium text-sky-300 transition-colors hover:bg-sky-500/20 cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span className="text-emerald-300">Summary Copied!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Copy Result Summary</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => window.print()}
             className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-amber-400 cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Print / Save Score Report</span>
+            <span>Print / Save Certificate</span>
           </button>
         </div>
       </div>
@@ -112,6 +192,10 @@ export function FinalScoreScreen({
                 <span>
                   Technician: <strong className="text-[#F8FAFC]">{playerName || 'Unnamed Technician'}</strong>
                 </span>
+                <span aria-hidden="true">·</span>
+                <span>Mode: <strong className="text-sky-300">{shiftModeLabel}</strong></span>
+                <span aria-hidden="true">·</span>
+                <span>Time: <strong className="text-[#F8FAFC]">{durationText}</strong></span>
                 <span aria-hidden="true">·</span>
                 <span>Date: {completedDate}</span>
                 <span aria-hidden="true">·</span>
@@ -146,13 +230,13 @@ export function FinalScoreScreen({
         </div>
 
         {/* Key Diagnostic Habits Metrics */}
-        <div className="grid grid-cols-1 gap-4 border-b border-[#1E2738] bg-[#0F1520] px-6 py-5 sm:grid-cols-3 sm:px-8">
+        <div className="grid grid-cols-1 gap-4 border-b border-[#1E2738] bg-[#0F1520] px-6 py-5 sm:grid-cols-2 lg:grid-cols-4 sm:px-8">
           <div>
             <p className="text-xs text-[#94A3B8]">Evidence Gathered</p>
             <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F8FAFC]">
               {totalEvidenceFound} / {totalEvidencePossible}
             </p>
-            <p className="mt-0.5 text-xs text-[#64748B]">Key technical &amp; forensic artifacts logged</p>
+            <p className="mt-0.5 text-xs text-[#64748B]">Technical &amp; forensic artifacts logged</p>
           </div>
 
           <div>
@@ -160,15 +244,23 @@ export function FinalScoreScreen({
             <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-emerald-400">
               {fullVerificationsCount} / {scenarios.length}
             </p>
-            <p className="mt-0.5 text-xs text-[#64748B]">Cases proven working in terminal after repair</p>
+            <p className="mt-0.5 text-xs text-[#64748B]">Cases proven working after repair</p>
           </div>
 
           <div>
-            <p className="text-xs text-[#94A3B8]">Hints Used</p>
+            <p className="text-xs text-[#94A3B8]">Tiered Hints / Command Hints</p>
             <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-amber-400">
-              {totalHintsUsed} / {scenarios.length * 3}
+              {totalHintsUsed} <span className="text-sm font-normal text-[#64748B]">/ {commandHintsUsed} coach</span>
             </p>
-            <p className="mt-0.5 text-xs text-[#64748B]">Tiered guidance requests across all six cases</p>
+            <p className="mt-0.5 text-xs text-[#64748B]">Scored hints used &amp; coach hints checked</p>
+          </div>
+
+          <div>
+            <p className="text-xs text-[#94A3B8]">Shift Mode &amp; Duration</p>
+            <p className="mt-1 font-mono text-lg font-semibold text-sky-300">
+              {shiftModeLabel}
+            </p>
+            <p className="mt-0.5 font-mono text-xs text-[#94A3B8]">Elapsed: {durationText}</p>
           </div>
         </div>
 
@@ -245,7 +337,7 @@ export function FinalScoreScreen({
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#1E2738] pt-4 print:hidden">
             <p className="text-xs text-[#64748B]">
-              Tip: Use Print / Save Score Report to save a PDF or submit your final score to your tutor.
+              Tip: Click Copy Result Summary or Print / Save Certificate to submit your shift evidence to your tutor.
             </p>
             <button
               type="button"
